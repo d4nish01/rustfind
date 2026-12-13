@@ -1,4 +1,5 @@
-use clap::Parser;
+use clap::{Parser, Subcommand};
+use rustfind::index::{DEFAULT_INDEX, write_index};
 use rustfind::{Filters, WalkOptions, search};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -8,6 +9,8 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// Directory to search
     #[arg(default_value = ".")]
     root: PathBuf,
@@ -37,12 +40,35 @@ struct Args {
     max_depth: Option<usize>,
 }
 
+#[derive(Subcommand)]
+enum Command {
+    /// Write a versioned path snapshot to disk
+    Index {
+        /// Directory to index
+        root: PathBuf,
+        /// New index file to create (its parent must exist)
+        #[arg(long, default_value = DEFAULT_INDEX)]
+        index_file: PathBuf,
+    },
+}
+
 #[derive(Serialize)]
 struct Match {
     path: String,
 }
 
 fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
+    if let Some(Command::Index { root, index_file }) = args.command {
+        let count = write_index(&root, &index_file).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", index_file.display()))
+        })?;
+        writeln!(
+            io::stdout().lock(),
+            "Indexed {count} files into {}",
+            index_file.display()
+        )?;
+        return Ok(true);
+    }
     let filters = Filters {
         name: args.name,
         extension: args.extension,
