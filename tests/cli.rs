@@ -198,3 +198,79 @@ fn nul_output_preserves_newlines_and_non_unicode_bytes() -> Result<(), Box<dyn E
     );
     Ok(())
 }
+
+#[test]
+fn index_creates_versioned_snapshot_and_never_overwrites() -> Result<(), Box<dyn Error>> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path().join("files");
+    fs::create_dir_all(root.join("nested"))?;
+    fs::create_dir(root.join("target"))?;
+    for name in [
+        "visible.txt",
+        "nested/also.txt",
+        "target/build.txt",
+        ".hidden",
+        "skip.tmp",
+    ] {
+        fs::write(root.join(name), "test data")?;
+    }
+    fs::write(root.join(".gitignore"), "*.tmp\n")?;
+    let destination = tree.path().join("index.json");
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_rustfind"))
+            .arg("index")
+            .arg(&root)
+            .arg("--index-file")
+            .arg(&destination)
+            .output()
+    };
+    let first = run()?;
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let bytes = fs::read(&destination)?;
+    let snapshot: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(snapshot["format"], "rustfind-index");
+    assert_eq!(snapshot["version"], 1);
+    assert_eq!(snapshot["policy"], "walk-default-v1");
+    assert!(snapshot["built_at_unix_seconds"].as_u64().is_some());
+    #[cfg(unix)]
+    {
+        assert_eq!(snapshot["path_encoding"], "unix-bytes");
+        assert_eq!(
+            snapshot["paths"],
+            serde_json::json!([b"nested/also.txt", b"visible.txt"])
+        );
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(snapshot["path_encoding"], "windows-utf16");
+        assert_eq!(
+            snapshot["paths"],
+            serde_json::json!([
+                "nested\\also.txt".encode_utf16().collect::<Vec<_>>(),
+                "visible.txt".encode_utf16().collect::<Vec<_>>()
+            ])
+        );
+    }
+    assert!(!run()?.status.success());
+    assert_eq!(fs::read(destination)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn index_does_not_create_a_snapshot_for_an_invalid_root() -> Result<(), Box<dyn Error>> {
+    let tree = tempfile::tempdir()?;
+    let destination = tree.path().join("index.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_rustfind"))
+        .arg("index")
+        .arg(tree.path().join("missing"))
+        .arg("--index-file")
+        .arg(&destination)
+        .output()?;
+    assert!(!output.status.success());
+    assert!(!destination.exists());
+    Ok(())
+}
