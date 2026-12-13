@@ -1,10 +1,12 @@
 use clap::{Parser, Subcommand};
 use rustfind::index::{DEFAULT_INDEX, check_index, query_index, refresh_index, write_index};
-use rustfind::{Filters, WalkOptions, search};
+use rustfind::{Filters, WalkOptions, search, visit};
 use serde::Serialize;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -38,6 +40,9 @@ struct Args {
     /// Limit traversal depth (1 searches only direct children)
     #[arg(long)]
     max_depth: Option<usize>,
+    /// Collect every match and sort by path before printing
+    #[arg(long)]
+    sort: bool,
 }
 
 #[derive(Subcommand)]
@@ -145,14 +150,85 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
         no_ignore: args.no_ignore,
         max_depth: args.max_depth,
     };
-    let result = search(&args.root, &filters, &options).map_err(|error| {
-        io::Error::new(error.kind(), format!("{}: {error}", args.root.display()))
-    })?;
-    for (path, error) in &result.errors {
+    if args.sort {
+        let result = search(&args.root, &filters, &options).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", args.root.display()))
+        })?;
+        for (path, error) in &result.errors {
+            eprintln!("rustfind: {}: {error}", path.display());
+        }
+        print_paths(result.paths, args.json, args.null)?;
+        return Ok(result.errors.is_empty());
+    }
+    let printer = Printer::new(args.json, args.null);
+    let errors =
+        visit(&args.root, &filters, &options, &|paths| printer.emit(paths)).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", args.root.display()))
+        })?;
+    printer.finish()?;
+    for (path, error) in &errors {
         eprintln!("rustfind: {}: {error}", path.display());
     }
-    print_paths(result.paths, args.json, args.null)?;
-    Ok(result.errors.is_empty())
+    Ok(errors.is_empty())
+}
+
+/// Write matches as they arrive, keeping JSON syntactically valid.
+struct Printer {
+    out: Mutex<io::BufWriter<io::Stdout>>,
+    written: AtomicBool,
+    json: bool,
+    null: bool,
+}
+
+impl Printer {
+    fn new(json: bool, null: bool) -> Self {
+        Self {
+            out: Mutex::new(io::BufWriter::new(io::stdout())),
+            written: AtomicBool::new(false),
+            json,
+            null,
+        }
+    }
+
+    fn emit(&self, paths: &[PathBuf]) -> io::Result<()> {
+        let mut out = self.out.lock().unwrap_or_else(|error| error.into_inner());
+        for path in paths {
+            if self.json {
+                out.write_all(if self.written.swap(true, Ordering::Relaxed) {
+                    b","
+                } else {
+                    b"["
+                })?;
+                serde_json::to_writer(
+                    &mut *out,
+                    &Match {
+                        path: path.to_string_lossy().into_owned(),
+                    },
+                )?;
+            } else if self.null {
+                #[cfg(unix)]
+                out.write_all(path.as_os_str().as_encoded_bytes())?;
+                #[cfg(not(unix))]
+                write!(out, "{}", path.display())?;
+                out.write_all(b"\0")?;
+            } else {
+                writeln!(out, "{}", path.display())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> io::Result<()> {
+        let mut out = self.out.lock().unwrap_or_else(|error| error.into_inner());
+        if self.json {
+            out.write_all(if self.written.swap(true, Ordering::Relaxed) {
+                b"]\n"
+            } else {
+                b"[]\n"
+            })?;
+        }
+        out.flush()
+    }
 }
 
 fn print_paths(
