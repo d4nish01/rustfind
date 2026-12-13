@@ -76,6 +76,7 @@ struct Batch {
 }
 
 impl Batch {
+    #[inline]
     fn merge(mut self, mut other: Self) -> Self {
         self.directories.append(&mut other.directories);
         self.result.paths.append(&mut other.result.paths);
@@ -95,6 +96,7 @@ fn is_build_dir(file_name: &OsStr) -> bool {
     )
 }
 
+#[inline]
 fn scan_dir(dir: Directory, filters: &Filters, options: &WalkOptions) -> Batch {
     let mut batch = Batch::default();
     let Directory {
