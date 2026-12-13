@@ -335,3 +335,30 @@ fn query_reads_only_the_snapshot_and_applies_filters() -> Result<(), Box<dyn Err
     assert!(out.stdout.is_empty());
     Ok(())
 }
+
+#[test]
+fn refresh_updates_added_deleted_and_modified_paths() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("data");
+    fs::create_dir(&root)?;
+    fs::write(root.join("old.txt"), "old")?;
+    let index = dir.path().join("paths.json");
+    assert_eq!(rustfind::index::write_index(&root, &index)?, 1);
+    assert!(rustfind::index::check_index(&index)?);
+    fs::write(root.join("old.txt"), "longer content")?;
+    assert!(!rustfind::index::check_index(&index)?);
+    assert_eq!(rustfind::index::refresh_index(&index)?, 1);
+    assert!(rustfind::index::check_index(&index)?);
+    fs::write(root.join("new.txt"), "new")?;
+    assert!(!rustfind::index::check_index(&index)?);
+    assert_eq!(rustfind::index::refresh_index(&index)?, 2);
+    fs::remove_file(root.join("old.txt"))?;
+    assert!(!rustfind::index::check_index(&index)?);
+    assert_eq!(rustfind::index::refresh_index(&index)?, 1);
+    assert!(rustfind::index::check_index(&index)?);
+    let saved = fs::read(&index)?;
+    fs::remove_dir_all(root)?;
+    assert!(rustfind::index::refresh_index(&index).is_err());
+    assert_eq!(fs::read(&index)?, saved);
+    Ok(())
+}
