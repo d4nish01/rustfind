@@ -1,0 +1,99 @@
+use clap::Parser;
+use rustfind::{Filters, WalkOptions, search};
+use serde::Serialize;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Args {
+    /// Directory to search
+    #[arg(default_value = ".")]
+    root: PathBuf,
+    /// Match a case-sensitive substring of the filename
+    #[arg(long)]
+    name: Option<String>,
+    /// Match the final extension, with or without a leading dot
+    #[arg(long = "ext")]
+    extension: Option<String>,
+    /// Print a JSON array instead of one path per line
+    #[arg(long)]
+    json: bool,
+    /// Separate plain-text paths with NUL bytes instead of newlines
+    #[arg(long, conflicts_with = "json")]
+    null: bool,
+    /// Include dotfiles and hidden directories
+    #[arg(long)]
+    hidden: bool,
+    /// Include common build directories
+    #[arg(long)]
+    include_build_dirs: bool,
+    /// Do not read .gitignore files
+    #[arg(long)]
+    no_ignore: bool,
+    /// Limit traversal depth (1 searches only direct children)
+    #[arg(long)]
+    max_depth: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct Match {
+    path: String,
+}
+
+fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
+    let filters = Filters {
+        name: args.name,
+        extension: args.extension,
+    };
+    let options = WalkOptions {
+        hidden: args.hidden,
+        include_build_dirs: args.include_build_dirs,
+        no_ignore: args.no_ignore,
+        max_depth: args.max_depth,
+    };
+    let result = search(&args.root, &filters, &options).map_err(|error| {
+        io::Error::new(error.kind(), format!("{}: {error}", args.root.display()))
+    })?;
+    for (path, error) in &result.errors {
+        eprintln!("rustfind: {}: {error}", path.display());
+    }
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    if args.json {
+        let matches: Vec<_> = result
+            .paths
+            .iter()
+            .map(|path| Match {
+                path: path.to_string_lossy().into_owned(),
+            })
+            .collect();
+        serde_json::to_writer(&mut out, &matches)?;
+        writeln!(out)?;
+    } else {
+        for path in result.paths {
+            if args.null {
+                #[cfg(unix)]
+                out.write_all(path.as_os_str().as_encoded_bytes())?;
+                #[cfg(not(unix))]
+                write!(out, "{}", path.display())?;
+                out.write_all(b"\0")?;
+            } else {
+                writeln!(out, "{}", path.display())?;
+            }
+        }
+    }
+    out.flush()?;
+    Ok(result.errors.is_empty())
+}
+
+fn main() -> ExitCode {
+    match run(Args::parse()) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("rustfind: {error}");
+            ExitCode::FAILURE
+        }
+    }
+    }
