@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use rustfind::index::{DEFAULT_INDEX, write_index};
+use rustfind::index::{DEFAULT_INDEX, query_index, write_index};
 use rustfind::{Filters, WalkOptions, search};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -50,6 +50,21 @@ enum Command {
         #[arg(long, default_value = DEFAULT_INDEX)]
         index_file: PathBuf,
     },
+    /// Search the recorded snapshot without walking the filesystem
+    Query {
+        /// Case-sensitive substring of the filename
+        pattern: String,
+        #[arg(long, default_value = DEFAULT_INDEX)]
+        index_file: PathBuf,
+        #[arg(long = "ext")]
+        extension: Option<String>,
+        #[arg(long)]
+        max_depth: Option<usize>,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, conflicts_with = "json")]
+        null: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -69,6 +84,29 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
         )?;
         return Ok(true);
     }
+    if let Some(Command::Query {
+        pattern,
+        index_file,
+        extension,
+        max_depth,
+        json,
+        null,
+    }) = args.command
+    {
+        let paths = query_index(
+            &index_file,
+            &Filters {
+                name: Some(pattern),
+                extension,
+            },
+            max_depth,
+        )
+        .map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", index_file.display()))
+        })?;
+        print_paths(paths, json, null)?;
+        return Ok(true);
+    }
     let filters = Filters {
         name: args.name,
         extension: args.extension,
@@ -85,10 +123,18 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
     for (path, error) in &result.errors {
         eprintln!("rustfind: {}: {error}", path.display());
     }
+    print_paths(result.paths, args.json, args.null)?;
+    Ok(result.errors.is_empty())
+}
+
+fn print_paths(
+    paths: Vec<PathBuf>,
+    json: bool,
+    null: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut out = io::BufWriter::new(io::stdout().lock());
-    if args.json {
-        let matches: Vec<_> = result
-            .paths
+    if json {
+        let matches: Vec<_> = paths
             .iter()
             .map(|path| Match {
                 path: path.to_string_lossy().into_owned(),
@@ -97,8 +143,8 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
         serde_json::to_writer(&mut out, &matches)?;
         writeln!(out)?;
     } else {
-        for path in result.paths {
-            if args.null {
+        for path in paths {
+            if null {
                 #[cfg(unix)]
                 out.write_all(path.as_os_str().as_encoded_bytes())?;
                 #[cfg(not(unix))]
@@ -110,7 +156,7 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
         }
     }
     out.flush()?;
-    Ok(result.errors.is_empty())
+    Ok(())
 }
 
 fn main() -> ExitCode {
