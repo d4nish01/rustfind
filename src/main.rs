@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use rustfind::index::{DEFAULT_INDEX, query_index, write_index};
+use rustfind::index::{DEFAULT_INDEX, check_index, query_index, refresh_index, write_index};
 use rustfind::{Filters, WalkOptions, search};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -50,6 +50,16 @@ enum Command {
         #[arg(long, default_value = DEFAULT_INDEX)]
         index_file: PathBuf,
     },
+    /// Rebuild the existing index using its recorded root
+    Refresh {
+        #[arg(long, default_value = DEFAULT_INDEX)]
+        index_file: PathBuf,
+    },
+    /// Check the snapshot against current paths and file metadata
+    Check {
+        #[arg(long, default_value = DEFAULT_INDEX)]
+        index_file: PathBuf,
+    },
     /// Search the recorded snapshot without walking the filesystem
     Query {
         /// Case-sensitive substring of the filename
@@ -83,6 +93,24 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
             index_file.display()
         )?;
         return Ok(true);
+    }
+    if let Some(Command::Refresh { index_file }) = args.command {
+        let count = refresh_index(&index_file)?;
+        writeln!(
+            io::stdout().lock(),
+            "Refreshed {count} files in {}",
+            index_file.display()
+        )?;
+        return Ok(true);
+    }
+    if let Some(Command::Check { index_file }) = args.command {
+        let fresh = check_index(&index_file)?;
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            if fresh { "current" } else { "stale" }
+        )?;
+        return Ok(fresh);
     }
     if let Some(Command::Query {
         pattern,
