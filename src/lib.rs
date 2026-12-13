@@ -1,3 +1,5 @@
+pub mod index;
+
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rayon::prelude::*;
 use std::ffi::OsStr;
