@@ -65,7 +65,7 @@ Design references: [fd](https://github.com/sharkdp/fd) and [ripgrep](https://git
 
 Built from scratch with AI assistance.
 
-## On-disk index (writer only)
+## On-disk index
 
 ```sh
 cargo run --locked -- index ./src --index-file .rustfind-index.json
@@ -75,4 +75,10 @@ cargo run --locked -- index ./src --index-file .rustfind-index.json
 
 Format v1 is a UTF-8 JSON object with `format` (`rustfind-index`), `version` (`1`), `path_encoding` (`unix-bytes` or `windows-utf16`), `root` (canonical absolute path), `built_at_unix_seconds`, `policy` (`walk-default-v1`), and `paths` (sorted root-relative paths). Native paths are integer arrays rather than lossy text, so Unix non-UTF-8 bytes survive; snapshots are platform-specific. It stores names and paths, not file contents. Index files can expose private path names; keep them local.
 
-A snapshot represents entries observed during a walk, not a filesystem transaction. Changes during or after indexing can make it stale immediately. Indexed queries, refresh and cheap change detection are not implemented yet, and no indexed speed claim is made.
+A snapshot represents entries observed during a walk, not a filesystem transaction. Changes during or after indexing can make it stale immediately. Query without touching the indexed tree:
+
+```sh
+cargo run --locked -- query report --index-file .rustfind-index.json --ext pdf --max-depth 2 --json
+```
+
+`query` takes a case-sensitive filename substring (use `''` to match any name), shares the extension and depth filters with the walk, and supports plain, JSON and NUL output. It returns absolute paths and loads the snapshot from disk for each invocation. The walk's hidden/build/ignore switches cannot expand an existing snapshot. Queries can still report removed paths, or omit new ones, until a new index is built. Refresh and cheap change detection are not implemented yet; no indexed speed claim is made.
