@@ -64,3 +64,15 @@ Not built: custom ignore files or glob filters, content search, and a desktop UI
 Design references: [fd](https://github.com/sharkdp/fd) and [ripgrep](https://github.com/BurntSushi/ripgrep) for CLI conventions, and the [Git ignore documentation](https://git-scm.com/docs/gitignore) for matching behavior. The traversal and CLI implementation are original to this repository; ignore pattern parsing uses the Rust `ignore` crate.
 
 Built from scratch with AI assistance.
+
+## On-disk index (writer only)
+
+```sh
+cargo run --locked -- index ./src --index-file .rustfind-index.json
+```
+
+`index` uses the default walk rules (hidden/build directories, nested `.gitignore`, no symlinks) and snapshots all eligible file paths. A directory literally named `index` can still be walked as `./index`. By default the snapshot is `.rustfind-index.json` in the working directory; it is not written inside the search root unless that is also the working directory. The destination directory must exist. The writer refuses an existing destination and does not publish a partial snapshot when the walk reports errors. It writes and syncs a temporary file in the destination directory, then publishes it without clobbering another file. This does not guarantee durability across a crash of the containing filesystem.
+
+Format v1 is a UTF-8 JSON object with `format` (`rustfind-index`), `version` (`1`), `path_encoding` (`unix-bytes` or `windows-utf16`), `root` (canonical absolute path), `built_at_unix_seconds`, `policy` (`walk-default-v1`), and `paths` (sorted root-relative paths). Native paths are integer arrays rather than lossy text, so Unix non-UTF-8 bytes survive; snapshots are platform-specific. It stores names and paths, not file contents. Index files can expose private path names; keep them local.
+
+A snapshot represents entries observed during a walk, not a filesystem transaction. Changes during or after indexing can make it stale immediately. Indexed queries, refresh and cheap change detection are not implemented yet, and no indexed speed claim is made.
