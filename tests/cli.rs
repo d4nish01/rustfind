@@ -146,3 +146,55 @@ fn independent_ignore_controls_depth_and_nul_output() -> Result<(), Box<dyn Erro
     assert!(!conflicting.status.success());
     Ok(())
 }
+
+#[test]
+fn anchored_patterns_are_relative_to_their_own_ignore_file() -> Result<(), Box<dyn Error>> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::create_dir_all(root.join("a/deep"))?;
+    fs::write(root.join("a/.gitignore"), "/root.txt\n")?;
+    for file in ["root.txt", "a/root.txt", "a/deep/root.txt"] {
+        fs::write(root.join(file), "fixture")?;
+    }
+    let output = rustfind(root, &["--name", "root", "--ext", "txt", "--json"])?;
+    assert!(output.status.success());
+    let actual: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        actual,
+        serde_json::json!([
+            {"path":root.join("a/deep/root.txt").to_string_lossy()},
+            {"path":root.join("root.txt").to_string_lossy()}
+        ])
+    );
+    let at_root = rustfind(root, &["--max-depth", "0", "--json"])?;
+    assert!(at_root.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&at_root.stdout)?,
+        serde_json::json!([])
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn nul_output_preserves_newlines_and_non_unicode_bytes() -> Result<(), Box<dyn Error>> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let tree = tempfile::tempdir()?;
+    let file = tree.path().join(OsStr::from_bytes(b"line\nbreak-\xff.txt"));
+    fs::write(&file, "fixture")?;
+    let nul = rustfind(tree.path(), &["--name", "break", "--ext", "TXT", "--null"])?;
+    assert!(nul.status.success());
+    let mut expected = file.as_os_str().as_bytes().to_vec();
+    expected.push(0);
+    assert_eq!(nul.stdout, expected);
+    let json = rustfind(tree.path(), &["--json"])?;
+    assert!(json.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&json.stdout)?,
+        serde_json::json!([
+            {"path":file.to_string_lossy()}
+        ])
+    );
+    Ok(())
+}
