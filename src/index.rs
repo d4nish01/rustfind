@@ -3,7 +3,7 @@
 use crate::{Filters, WalkOptions, search};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -46,6 +46,12 @@ fn decode(path: NativePath) -> PathBuf {
     OsString::from_wide(&path).into()
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct Stamp {
+    length: u64,
+    modified: SystemTime,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     format: String,
@@ -55,11 +61,24 @@ struct Snapshot {
     built_at_unix_seconds: u64,
     policy: String,
     paths: Vec<NativePath>,
+    #[serde(default)]
+    stamps: Option<Vec<Stamp>>,
 }
 
 /// Create an index. Refuse existing destinations and incomplete scans.
 /// The destination's parent must already exist.
 pub fn write_index(root: &Path, destination: &Path) -> io::Result<usize> {
+    create_snapshot(root, destination, false)
+}
+
+/// Rebuild the recorded root and replace the snapshot only after a successful scan.
+pub fn refresh_index(destination: &Path) -> io::Result<usize> {
+    let snapshot = read_snapshot(destination)?;
+    let root = snapshot_root(snapshot.root)?;
+    create_snapshot(&root, destination, true)
+}
+
+fn create_snapshot(root: &Path, destination: &Path, replace: bool) -> io::Result<usize> {
     // Don't silently dereference a root symlink, consistent with the walk CLI.
     if !std::fs::symlink_metadata(root)?.is_dir() {
         return Err(io::Error::new(
@@ -73,7 +92,7 @@ pub fn write_index(root: &Path, destination: &Path) -> io::Result<usize> {
             "index destination must name a file",
         ));
     }
-    if destination.symlink_metadata().is_ok() {
+    if !replace && destination.symlink_metadata().is_ok() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "index destination already exists; choose a new --index-file",
@@ -85,22 +104,17 @@ pub fn write_index(root: &Path, destination: &Path) -> io::Result<usize> {
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let parent = parent.canonicalize()?;
-    let result = search(&root, &Filters::default(), &WalkOptions::default())?;
-    if let Some((path, error)) = result.errors.first() {
+    if destination
+        .file_name()
+        .is_some_and(|name| !name.as_encoded_bytes().starts_with(b"."))
+        && parent.starts_with(&root)
+    {
         return Err(io::Error::new(
-            error.kind(),
-            format!("index not written: cannot scan {}: {error}", path.display()),
+            io::ErrorKind::InvalidInput,
+            "put the index outside the tree or use a dot-prefixed filename",
         ));
     }
-    let paths = result
-        .paths
-        .iter()
-        .map(|path: &PathBuf| {
-            path.strip_prefix(&root)
-                .map(|path| encode(path.as_os_str()))
-                .map_err(io::Error::other)
-        })
-        .collect::<io::Result<Vec<_>>>()?;
+    let (paths, stamps) = observe(&root)?;
     let count = paths.len();
     let snapshot = Snapshot {
         format: "rustfind-index".into(),
@@ -113,6 +127,7 @@ pub fn write_index(root: &Path, destination: &Path) -> io::Result<usize> {
             .as_secs(),
         policy: "walk-default-v1".into(),
         paths,
+        stamps: Some(stamps),
     };
     let mut temporary = NamedTempFile::new_in(parent)?;
     {
@@ -122,10 +137,68 @@ pub fn write_index(root: &Path, destination: &Path) -> io::Result<usize> {
         output.flush()?;
     }
     temporary.as_file().sync_all()?;
-    temporary
-        .persist_noclobber(destination)
-        .map_err(|error| error.error)?;
+    if replace {
+        temporary
+            .persist(destination)
+            .map_err(|error| error.error)?;
+    } else {
+        temporary
+            .persist_noclobber(destination)
+            .map_err(|error| error.error)?;
+    }
     Ok(count)
+}
+
+fn observe(root: &Path) -> io::Result<(Vec<NativePath>, Vec<Stamp>)> {
+    let result = search(root, &Filters::default(), &WalkOptions::default())?;
+    if let Some((path, error)) = result.errors.first() {
+        return Err(io::Error::new(
+            error.kind(),
+            format!("cannot scan {}: {error}", path.display()),
+        ));
+    }
+    let mut paths = Vec::with_capacity(result.paths.len());
+    let mut stamps = Vec::with_capacity(result.paths.len());
+    for path in result.paths {
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.is_file() {
+            return Err(io::Error::other(format!(
+                "{} changed type during scan",
+                path.display()
+            )));
+        }
+        paths.push(encode(
+            path.strip_prefix(root)
+                .map_err(io::Error::other)?
+                .as_os_str(),
+        ));
+        stamps.push(Stamp {
+            length: metadata.len(),
+            modified: metadata.modified()?,
+        });
+    }
+    Ok((paths, stamps))
+}
+
+fn snapshot_root(path: NativePath) -> io::Result<PathBuf> {
+    let root = decode(path);
+    if root.is_absolute() {
+        Ok(root)
+    } else {
+        Err(invalid_index("index root must be absolute"))
+    }
+}
+
+/// Compare eligible paths, sizes and modification times without reading file contents.
+/// Legacy snapshots without metadata must be refreshed before they can be checked.
+pub fn check_index(source: &Path) -> io::Result<bool> {
+    let snapshot = read_snapshot(source)?;
+    let prior = snapshot
+        .stamps
+        .ok_or_else(|| invalid_index("snapshot has no metadata; refresh it first"))?;
+    let root = snapshot_root(snapshot.root)?;
+    let (paths, stamps) = observe(&root)?;
+    Ok(paths == snapshot.paths && stamps == prior)
 }
 
 fn invalid_index(detail: &str) -> io::Error {
@@ -153,10 +226,7 @@ pub fn query_index(
     max_depth: Option<usize>,
 ) -> io::Result<Vec<PathBuf>> {
     let snapshot = read_snapshot(source)?;
-    let root = decode(snapshot.root);
-    if !root.is_absolute() {
-        return Err(invalid_index("index root must be absolute"));
-    }
+    let root = snapshot_root(snapshot.root)?;
     let mut result = Vec::new();
     for encoded in snapshot.paths {
         let path = decode(encoded);
