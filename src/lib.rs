@@ -15,7 +15,7 @@ pub struct Filters {
 }
 
 impl Filters {
-    fn matches(&self, file_name: &OsStr) -> bool {
+    pub(crate) fn matches(&self, file_name: &OsStr) -> bool {
         self.name
             .as_deref()
             .is_none_or(|needle| file_name.to_string_lossy().contains(needle))
