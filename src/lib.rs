@@ -6,7 +6,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Default)]
 pub struct Filters {
@@ -206,6 +207,77 @@ pub fn search(root: &Path, filters: &Filters, options: &WalkOptions) -> io::Resu
     result.paths.sort_unstable();
     result.errors.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(result)
+}
+
+/// Visit matching paths as each directory is scanned, without collecting or sorting them.
+/// The visitor receives the matches found in one directory. Non-fatal walk errors are returned;
+/// root errors are fatal. A visitor error stops the walk and is returned.
+pub fn visit<F>(
+    root: &Path,
+    filters: &Filters,
+    options: &WalkOptions,
+    visit: &F,
+) -> io::Result<Vec<(PathBuf, io::Error)>>
+where
+    F: Fn(&[PathBuf]) -> io::Result<()> + Sync,
+{
+    if !fs::symlink_metadata(root)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "search root must be a directory, not a file or a symbolic link",
+        ));
+    }
+    let frontier = Mutex::new(vec![Directory {
+        path: root.to_owned(),
+        rules: None,
+    }]);
+    let errors = Mutex::new(Vec::new());
+    let failure = Mutex::new(None);
+    let stop = AtomicBool::new(false);
+    let mut depth = 0;
+    loop {
+        let directories =
+            std::mem::take(&mut *frontier.lock().unwrap_or_else(|error| error.into_inner()));
+        if directories.is_empty() || options.max_depth.is_some_and(|limit| depth >= limit) {
+            break;
+        }
+        depth += 1;
+        directories.into_par_iter().for_each(|directory| {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let Batch {
+                directories,
+                result,
+            } = scan_dir(directory, filters, options);
+            if !result.paths.is_empty()
+                && let Err(error) = visit(&result.paths)
+            {
+                *failure.lock().unwrap_or_else(|error| error.into_inner()) = Some(error);
+                stop.store(true, Ordering::Relaxed);
+            }
+            errors
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .extend(result.errors);
+            frontier
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .extend(directories);
+        });
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+    }
+    if let Some(error) = failure
+        .into_inner()
+        .unwrap_or_else(|error| error.into_inner())
+    {
+        return Err(error);
+    }
+    Ok(errors
+        .into_inner()
+        .unwrap_or_else(|error| error.into_inner()))
 }
 
 #[cfg(test)]
