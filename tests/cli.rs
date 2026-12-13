@@ -274,3 +274,64 @@ fn index_does_not_create_a_snapshot_for_an_invalid_root() -> Result<(), Box<dyn 
     assert!(!destination.exists());
     Ok(())
 }
+
+#[test]
+fn query_reads_only_the_snapshot_and_applies_filters() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("data");
+    fs::create_dir_all(root.join("nested"))?;
+    for name in [
+        "report.PDF",
+        "nested/report.pdf",
+        "report.txt",
+        "invoice.pdf",
+    ] {
+        fs::write(root.join(name), "fixture")?;
+    }
+    let expected = root.canonicalize()?.join("report.PDF");
+    let index = dir.path().join("snapshot.json");
+    let binary = env!("CARGO_BIN_EXE_rustfind");
+    assert!(
+        Command::new(binary)
+            .arg("index")
+            .arg(&root)
+            .arg("--index-file")
+            .arg(&index)
+            .output()?
+            .status
+            .success()
+    );
+    fs::remove_dir_all(root)?;
+    let run = || {
+        Command::new(binary)
+            .args([
+                "query",
+                "report",
+                "--ext",
+                "pdf",
+                "--max-depth",
+                "1",
+                "--json",
+                "--index-file",
+            ])
+            .arg(&index)
+            .output()
+    };
+    let out = run()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout)?,
+        serde_json::json!([{"path":expected.to_string_lossy()}])
+    );
+    let mut snapshot: Value = serde_json::from_slice(&fs::read(&index)?)?;
+    snapshot["version"] = serde_json::json!(2);
+    fs::write(&index, serde_json::to_vec(&snapshot)?)?;
+    let out = run()?;
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    Ok(())
+}
