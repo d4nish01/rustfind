@@ -35,7 +35,10 @@ fn recursive_json_search_filters_sorts_and_ignores() -> Result<(), Box<dyn Error
     #[cfg(unix)]
     std::os::unix::fs::symlink(root.join("a"), root.join("linked"))?;
 
-    let output = rustfind(root, &["--name", "report", "--ext", ".pdf", "--json"])?;
+    let output = rustfind(
+        root,
+        &["--name", "report", "--ext", ".pdf", "--json", "--sort"],
+    )?;
     assert!(
         output.status.success(),
         "{}",
@@ -92,7 +95,7 @@ fn gitignore_negation_nested_rules_and_opt_out() -> Result<(), Box<dyn Error>> {
             .args(args)
             .output()
     };
-    let normal = run(&["--ext", "tmp", "--json"])?;
+    let normal = run(&["--ext", "tmp", "--json", "--sort"])?;
     assert!(normal.status.success());
     let json: Value = serde_json::from_slice(&normal.stdout)?;
     let path = |suffix: &str| Path::new(".").join(suffix).to_string_lossy().into_owned();
@@ -102,7 +105,7 @@ fn gitignore_negation_nested_rules_and_opt_out() -> Result<(), Box<dyn Error>> {
             {"path":path("keep.tmp")}, {"path":path("nested/show.tmp")}
         ])
     );
-    let all = run(&["--ext", "tmp", "--json", "--no-ignore"])?;
+    let all = run(&["--ext", "tmp", "--json", "--no-ignore", "--sort"])?;
     assert!(all.status.success());
     let json: Vec<Value> = serde_json::from_slice(&all.stdout)?;
     assert_eq!(json.len(), 4);
@@ -156,7 +159,10 @@ fn anchored_patterns_are_relative_to_their_own_ignore_file() -> Result<(), Box<d
     for file in ["root.txt", "a/root.txt", "a/deep/root.txt"] {
         fs::write(root.join(file), "fixture")?;
     }
-    let output = rustfind(root, &["--name", "root", "--ext", "txt", "--json"])?;
+    let output = rustfind(
+        root,
+        &["--name", "root", "--ext", "txt", "--json", "--sort"],
+    )?;
     assert!(output.status.success());
     let actual: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(
@@ -360,5 +366,46 @@ fn refresh_updates_added_deleted_and_modified_paths() -> Result<(), Box<dyn Erro
     fs::remove_dir_all(root)?;
     assert!(rustfind::index::refresh_index(&index).is_err());
     assert_eq!(fs::read(&index)?, saved);
+    Ok(())
+}
+
+#[test]
+fn unsorted_output_streams_the_same_matches() -> Result<(), Box<dyn Error>> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    for directory in ["one", "two", "three"] {
+        fs::create_dir(root.join(directory))?;
+        for file in ["a.txt", "b.txt"] {
+            fs::write(root.join(directory).join(file), "fixture")?;
+        }
+    }
+    let mut sorted: Vec<String> = serde_json::from_slice::<Vec<Value>>(
+        &rustfind(root, &["--ext", "txt", "--json", "--sort"])?.stdout,
+    )?
+    .iter()
+    .map(|entry| entry["path"].as_str().unwrap_or_default().to_owned())
+    .collect();
+    assert_eq!(sorted.len(), 6);
+    sorted.sort();
+    let streamed = rustfind(root, &["--ext", "txt", "--json"])?;
+    assert!(
+        streamed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&streamed.stderr)
+    );
+    let mut actual: Vec<String> = serde_json::from_slice::<Vec<Value>>(&streamed.stdout)?
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    actual.sort();
+    assert_eq!(actual, sorted);
+    let nul = rustfind(root, &["--ext", "txt", "--null"])?;
+    assert!(nul.status.success());
+    assert_eq!(nul.stdout.iter().filter(|byte| **byte == 0).count(), 6);
+    let empty = rustfind(&root.join("one"), &["--name", "absent", "--json"])?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&empty.stdout)?,
+        serde_json::json!([])
+    );
     Ok(())
 }
