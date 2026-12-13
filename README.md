@@ -31,6 +31,7 @@ $ cargo run --quiet --locked -- ./src --ext rs --json
 | `--no-ignore` | Do not load `.gitignore` rules. |
 | `--json` | Output a JSON array. |
 | `--null` | Output NUL-separated paths; cannot be combined with `--json`. |
+| `--sort` | Collect every match and sort by path before printing. |
 | `--help` / `--version` | Show usage or the version. |
 
 When both filename filters are set, a file must match both.
@@ -42,11 +43,11 @@ When both filename filters are set, a file must match both.
 - `.gitignore` files are read from the search root downward. Nested rules take precedence; negation can restore a file in a visited directory, but not descendants of a pruned directory. `--no-ignore` disables only `.gitignore` rules. Global Git excludes and rules above the search root are not read. Ignore rules apply whether or not files are tracked by Git.
 - `--max-depth 1` searches direct children only. Symlinks are not followed. The explicitly requested root is searched even if its name would normally be ignored.
 
-Results are sorted by path. `--json` prints an array of `{ "path": "..." }` objects, and `--null` separates plain paths with NUL bytes for shell pipelines. JSON and ordinary text use replacement characters for non-Unicode paths; on Unix, `--null` preserves the original path bytes. Unreadable entries are reported on stderr. If any could not be read, results may be partial and the exit code is nonzero. No matches is a successful search.
+Matches are printed as each directory is scanned, so the default order is not sorted and can differ between runs. Pass `--sort` to collect everything and sort by path when you need a stable order. `--json` prints an array of `{ "path": "..." }` objects, and `--null` separates plain paths with NUL bytes for shell pipelines. JSON and ordinary text use replacement characters for non-Unicode paths; on Unix, `--null` preserves the original path bytes. Unreadable entries are reported on stderr. If any could not be read, results may be partial and the exit code is nonzero. No matches is a successful search.
 
 ## Internals
 
-`src/lib.rs` owns matching and traversal. It scans directories at each depth in parallel with Rayon, shares inherited ignore matchers across sibling scans, and sorts findings before returning. `src/main.rs` parses CLI flags, formats results and turns errors into exit status. `tests/cli.rs` runs the built executable against temporary directory trees.
+`src/lib.rs` owns matching and traversal. It scans directories at each depth in parallel with Rayon and shares inherited ignore matchers across sibling scans. `visit` hands each directory's matches to the printer as soon as they are found; `search` collects and sorts them for `--sort` and the index writer. `src/main.rs` parses CLI flags, formats results and turns errors into exit status. `tests/cli.rs` runs the built executable against temporary directory trees.
 
 ## Measure on your machine
 
@@ -55,7 +56,7 @@ cargo build --release --locked
 python3 scripts/benchmark.py --dirs 100 --files-per-dir 100 --runs 5
 ```
 
-The script generates and cleans up its own test tree, checks that the first run finds every file, then reports a median and individual warm-cache timings. It measures end-to-end CLI time, including process startup, matching, sorting and JSON serialization. It excludes fixture creation and does not compare against another tool. Use `--binary` to point to a different release build (including an `.exe` on Windows). Record your machine, filesystem, fixture size and command alongside any result.
+The script generates and cleans up its own test tree, checks that the first run finds every file, then reports a median and individual warm-cache timings. It measures end-to-end CLI time, including process startup, matching and JSON serialization; pass `--sort` to include sorting. It excludes fixture creation and does not compare against another tool. Use `--binary` to point to a different release build (including an `.exe` on Windows). Record your machine, filesystem, fixture size and command alongside any result.
 
 ## Roadmap
 
