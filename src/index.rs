@@ -1,10 +1,11 @@
 //! Build a versioned, local snapshot of paths found by the file walker.
 
 use crate::{Filters, WalkOptions, search};
-use serde::Serialize;
-use std::ffi::OsStr;
-use std::io::{self, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Write};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
 
@@ -33,14 +34,26 @@ fn encode(path: &OsStr) -> NativePath {
     path.encode_wide().collect()
 }
 
-#[derive(Serialize)]
+#[cfg(unix)]
+fn decode(path: NativePath) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    OsString::from_vec(path).into()
+}
+
+#[cfg(windows)]
+fn decode(path: NativePath) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    OsString::from_wide(&path).into()
+}
+
+#[derive(Serialize, Deserialize)]
 struct Snapshot {
-    format: &'static str,
+    format: String,
     version: u32,
-    path_encoding: &'static str,
+    path_encoding: String,
     root: NativePath,
     built_at_unix_seconds: u64,
-    policy: &'static str,
+    policy: String,
     paths: Vec<NativePath>,
 }
 
@@ -90,15 +103,15 @@ pub fn write_index(root: &Path, destination: &Path) -> io::Result<usize> {
         .collect::<io::Result<Vec<_>>>()?;
     let count = paths.len();
     let snapshot = Snapshot {
-        format: "rustfind-index",
+        format: "rustfind-index".into(),
         version: VERSION,
-        path_encoding: PATH_ENCODING,
+        path_encoding: PATH_ENCODING.into(),
         root: encode(root.as_os_str()),
         built_at_unix_seconds: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_secs(),
-        policy: "walk-default-v1",
+        policy: "walk-default-v1".into(),
         paths,
     };
     let mut temporary = NamedTempFile::new_in(parent)?;
@@ -113,4 +126,53 @@ pub fn write_index(root: &Path, destination: &Path) -> io::Result<usize> {
         .persist_noclobber(destination)
         .map_err(|error| error.error)?;
     Ok(count)
+}
+
+fn invalid_index(detail: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, detail)
+}
+
+fn read_snapshot(source: &Path) -> io::Result<Snapshot> {
+    let snapshot: Snapshot = serde_json::from_reader(BufReader::new(File::open(source)?))?;
+    if snapshot.format != "rustfind-index"
+        || snapshot.version != VERSION
+        || snapshot.path_encoding != PATH_ENCODING
+        || snapshot.policy != "walk-default-v1"
+    {
+        return Err(invalid_index(
+            "unsupported index format, version, path encoding or policy",
+        ));
+    }
+    Ok(snapshot)
+}
+
+/// Match recorded paths without opening their files or visiting their directories.
+pub fn query_index(
+    source: &Path,
+    filters: &Filters,
+    max_depth: Option<usize>,
+) -> io::Result<Vec<PathBuf>> {
+    let snapshot = read_snapshot(source)?;
+    let root = decode(snapshot.root);
+    if !root.is_absolute() {
+        return Err(invalid_index("index root must be absolute"));
+    }
+    let mut result = Vec::new();
+    for encoded in snapshot.paths {
+        let path = decode(encoded);
+        let mut depth = 0;
+        for component in path.components() {
+            if !matches!(component, Component::Normal(_)) {
+                return Err(invalid_index("index contains an invalid relative path"));
+            }
+            depth += 1;
+        }
+        let name = path
+            .file_name()
+            .ok_or_else(|| invalid_index("index contains an empty path"))?;
+        if max_depth.is_none_or(|limit| depth <= limit) && filters.matches(name) {
+            result.push(root.join(path));
+        }
+    }
+    Ok(result)
 }
