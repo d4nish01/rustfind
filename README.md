@@ -81,4 +81,11 @@ A snapshot represents entries observed during a walk, not a filesystem transacti
 cargo run --locked -- query report --index-file .rustfind-index.json --ext pdf --max-depth 2 --json
 ```
 
-`query` takes a case-sensitive filename substring (use `''` to match any name), shares the extension and depth filters with the walk, and supports plain, JSON and NUL output. It returns absolute paths and loads the snapshot from disk for each invocation. The walk's hidden/build/ignore switches cannot expand an existing snapshot. Queries can still report removed paths, or omit new ones, until a new index is built. Refresh and cheap change detection are not implemented yet; no indexed speed claim is made.
+`query` takes a case-sensitive filename substring (use `''` to match any name), shares the extension and depth filters with the walk, and supports plain, JSON and NUL output. It returns absolute paths and loads the snapshot from disk for each invocation. The walk's hidden/build/ignore switches cannot expand an existing snapshot. Queries can still report removed paths, or omit new ones, until a new index is built. 
+
+```sh
+cargo run --locked -- check --index-file .rustfind-index.json
+cargo run --locked -- refresh --index-file .rustfind-index.json
+```
+
+`check` walks the source tree and compares current paths, lengths and modification times with the index, without opening file contents. It prints `current` (exit 0) or `stale` (exit 1); I/O and format errors go to stderr. It is not automatic, and same-size edits that preserve modification timestamps may not be detected. `refresh` rebuilds and replaces the snapshot only after a complete successful scan. Old version-1 files remain queryable and gain metadata on refresh; `stamps` is an optional array aligned with `paths`, storing `length` in bytes and `modified` as seconds/nanoseconds since the Unix epoch. Use one writer at a time. When placing the index inside the search root, use a dot-prefixed filename to avoid indexing the snapshot itself. No indexed speed claim is made.
