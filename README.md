@@ -58,9 +58,28 @@ python3 scripts/benchmark.py --dirs 100 --files-per-dir 100 --runs 5
 
 The script generates and cleans up its own test tree, checks that the first run finds every file, then reports a median and individual warm-cache timings. It measures end-to-end CLI time, including process startup, matching and JSON serialization; pass `--sort` to include sorting. It excludes fixture creation and does not compare against another tool. Use `--binary` to point to a different release build (including an `.exe` on Windows). Record your machine, filesystem, fixture size and command alongside any result.
 
+## Measured comparison
+
+Release builds on one Linux VM: Intel Xeon 6975P-C, 1 vCPU, 2.0 GiB RAM, ext4, Linux 7.3.4, warm page cache. Fixture: 100,000 empty `.txt` files in 10 groups of 100 directories of 100 files. Each command ran 9 times in rotation with stdout discarded; figures are medians of wall-clock time, process startup included. Every command returned the same 100,000 paths.
+
+| Command | Median |
+| --- | --- |
+| `rustfind ROOT --ext txt --null` | 27.5 ms |
+| `rustfind ROOT --ext txt --json` | 33.7 ms |
+| `rustfind ROOT --ext txt --null --sort` | 105.9 ms |
+| `rustfind ROOT --ext txt --null`, earlier build that always sorted (commit `585d825`) | 100.1 ms |
+| `find ROOT -type f -iname '*.txt' -print0` (GNU findutils 4.8.0) | 36.7 ms |
+| `fd -t f -e txt --print0 . ROOT` (fd 10.2.0) | 52.7 ms |
+
+Buffering and sorting every match was what kept the earlier build behind `find`. Printing matches as they are found is 3.6x faster than that build here, and faster than both `find` and `fd`. `--sort` still collects everything, and it lands within 6% of the earlier build's time.
+
+On the same tree the index took 220 ms to build and produced an 18.1 MB snapshot; a fresh-process query over it took 81.0 ms with `--null` and 91.9 ms with `--json`. On this machine with a warm cache that is slower than a plain walk, because parsing the 18 MB JSON snapshot costs more than reading 100,000 directory entries. The index should pay off where walking is expensive: cold caches, slow or networked filesystems, and trees where re-reading every directory dominates. A compact or memory-mapped format is the obvious next step.
+
+These numbers come from one small VM with one logical CPU and empty files, so they measure directory traversal rather than file reads. Run `scripts/benchmark.py` on your own tree before drawing conclusions.
+
 ## Roadmap
 
-Not built: custom ignore files or glob filters, content search, and a desktop UI. No benchmark results are claimed here. The build and tests were verified on Linux; other platforms have not been tested here.
+Not built: custom ignore files or glob filters, content search, and a desktop UI. The comparison above was measured on one VM and is not a universal claim. The build and tests were verified on Linux; other platforms have not been tested here.
 
 Design references: [fd](https://github.com/sharkdp/fd) and [ripgrep](https://github.com/BurntSushi/ripgrep) for CLI conventions, and the [Git ignore documentation](https://git-scm.com/docs/gitignore) for matching behavior. The traversal and CLI implementation are original to this repository; ignore pattern parsing uses the Rust `ignore` crate.
 
