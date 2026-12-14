@@ -64,6 +64,9 @@ enum Command {
     Check {
         #[arg(long, default_value = DEFAULT_INDEX)]
         index_file: PathBuf,
+        /// Report the counts as JSON instead of a sentence
+        #[arg(long)]
+        json: bool,
     },
     /// Search the recorded snapshot without walking the filesystem
     Query {
@@ -108,14 +111,32 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
         )?;
         return Ok(true);
     }
-    if let Some(Command::Check { index_file }) = args.command {
-        let fresh = check_index(&index_file)?;
-        writeln!(
-            io::stdout().lock(),
-            "{}",
-            if fresh { "current" } else { "stale" }
-        )?;
-        return Ok(fresh);
+    if let Some(Command::Check { index_file, json }) = args.command {
+        let outcome = check_index(&index_file)?;
+        let current = outcome.is_current();
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        if json {
+            serde_json::to_writer(
+                &mut out,
+                &serde_json::json!({
+                    "status": if current { "current" } else { "stale" },
+                    "added": outcome.added,
+                    "removed": outcome.removed,
+                    "modified": outcome.modified,
+                }),
+            )?;
+            writeln!(out)?;
+        } else if current {
+            writeln!(out, "current")?;
+        } else {
+            writeln!(
+                out,
+                "stale: {} added, {} removed, {} modified",
+                outcome.added, outcome.removed, outcome.modified
+            )?;
+        }
+        out.flush()?;
+        return Ok(current);
     }
     if let Some(Command::Query {
         pattern,
