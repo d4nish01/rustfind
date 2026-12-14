@@ -2,6 +2,7 @@
 
 use crate::{Filters, WalkOptions, search};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Write};
@@ -189,16 +190,40 @@ fn snapshot_root(path: NativePath) -> io::Result<PathBuf> {
     }
 }
 
+/// What changed in the tree since the snapshot was written.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CheckOutcome {
+    pub added: usize,
+    pub removed: usize,
+    pub modified: usize,
+}
+
+impl CheckOutcome {
+    pub fn is_current(&self) -> bool {
+        self.added == 0 && self.removed == 0 && self.modified == 0
+    }
+}
+
 /// Compare eligible paths, sizes and modification times without reading file contents.
 /// Legacy snapshots without metadata must be refreshed before they can be checked.
-pub fn check_index(source: &Path) -> io::Result<bool> {
+pub fn check_index(source: &Path) -> io::Result<CheckOutcome> {
     let snapshot = read_snapshot(source)?;
     let prior = snapshot
         .stamps
         .ok_or_else(|| invalid_index("snapshot has no metadata; refresh it first"))?;
     let root = snapshot_root(snapshot.root)?;
     let (paths, stamps) = observe(&root)?;
-    Ok(paths == snapshot.paths && stamps == prior)
+    let mut seen: HashMap<&NativePath, &Stamp> = snapshot.paths.iter().zip(prior.iter()).collect();
+    let mut outcome = CheckOutcome::default();
+    for (path, stamp) in paths.iter().zip(stamps.iter()) {
+        match seen.remove(path) {
+            None => outcome.added += 1,
+            Some(previous) if previous != stamp => outcome.modified += 1,
+            Some(_) => {}
+        }
+    }
+    outcome.removed = seen.len();
+    Ok(outcome)
 }
 
 fn invalid_index(detail: &str) -> io::Error {
