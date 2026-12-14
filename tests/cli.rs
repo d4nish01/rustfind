@@ -350,18 +350,30 @@ fn refresh_updates_added_deleted_and_modified_paths() -> Result<(), Box<dyn Erro
     fs::write(root.join("old.txt"), "old")?;
     let index = dir.path().join("paths.json");
     assert_eq!(rustfind::index::write_index(&root, &index)?, 1);
-    assert!(rustfind::index::check_index(&index)?);
+    assert!(rustfind::index::check_index(&index)?.is_current());
     fs::write(root.join("old.txt"), "longer content")?;
-    assert!(!rustfind::index::check_index(&index)?);
+    let outcome = rustfind::index::check_index(&index)?;
+    assert_eq!(
+        (outcome.added, outcome.removed, outcome.modified),
+        (0, 0, 1)
+    );
     assert_eq!(rustfind::index::refresh_index(&index)?, 1);
-    assert!(rustfind::index::check_index(&index)?);
+    assert!(rustfind::index::check_index(&index)?.is_current());
     fs::write(root.join("new.txt"), "new")?;
-    assert!(!rustfind::index::check_index(&index)?);
+    let outcome = rustfind::index::check_index(&index)?;
+    assert_eq!(
+        (outcome.added, outcome.removed, outcome.modified),
+        (1, 0, 0)
+    );
     assert_eq!(rustfind::index::refresh_index(&index)?, 2);
     fs::remove_file(root.join("old.txt"))?;
-    assert!(!rustfind::index::check_index(&index)?);
+    let outcome = rustfind::index::check_index(&index)?;
+    assert_eq!(
+        (outcome.added, outcome.removed, outcome.modified),
+        (0, 1, 0)
+    );
     assert_eq!(rustfind::index::refresh_index(&index)?, 1);
-    assert!(rustfind::index::check_index(&index)?);
+    assert!(rustfind::index::check_index(&index)?.is_current());
     let saved = fs::read(&index)?;
     fs::remove_dir_all(root)?;
     assert!(rustfind::index::refresh_index(&index).is_err());
@@ -406,6 +418,52 @@ fn unsorted_output_streams_the_same_matches() -> Result<(), Box<dyn Error>> {
     assert_eq!(
         serde_json::from_slice::<Value>(&empty.stdout)?,
         serde_json::json!([])
+    );
+    Ok(())
+}
+
+#[test]
+fn check_reports_counts_and_json() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("data");
+    fs::create_dir(&root)?;
+    fs::write(root.join("kept.txt"), "one")?;
+    fs::write(root.join("gone.txt"), "two")?;
+    let index = dir.path().join("paths.json");
+    assert_eq!(rustfind::index::write_index(&root, &index)?, 2);
+    let binary = env!("CARGO_BIN_EXE_rustfind");
+    let run = || {
+        Command::new(binary)
+            .args(["check", "--json", "--index-file"])
+            .arg(&index)
+            .output()
+    };
+    let fresh = run()?;
+    assert!(
+        fresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fresh.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fresh.stdout)?,
+        serde_json::json!({"status": "current", "added": 0, "removed": 0, "modified": 0})
+    );
+    fs::remove_file(root.join("gone.txt"))?;
+    fs::write(root.join("kept.txt"), "one and a half")?;
+    fs::write(root.join("fresh.txt"), "three")?;
+    let stale = run()?;
+    assert!(!stale.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stale.stdout)?,
+        serde_json::json!({"status": "stale", "added": 1, "removed": 1, "modified": 1})
+    );
+    let plain = Command::new(binary)
+        .args(["check", "--index-file"])
+        .arg(&index)
+        .output()?;
+    assert_eq!(
+        String::from_utf8_lossy(&plain.stdout).trim(),
+        "stale: 1 added, 1 removed, 1 modified"
     );
     Ok(())
 }
