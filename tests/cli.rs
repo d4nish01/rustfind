@@ -467,3 +467,81 @@ fn check_reports_counts_and_json() -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+#[test]
+fn count_reports_matches_without_listing_them() -> Result<(), Box<dyn Error>> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::create_dir(root.join("sub"))?;
+    for name in ["a.txt", "b.md", "sub/c.txt", "sub/d.txt"] {
+        fs::write(root.join(name), "fixture")?;
+    }
+
+    let counted = rustfind(root, &["--ext", "txt", "--count"])?;
+    assert!(
+        counted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&counted.stderr)
+    );
+    assert_eq!(String::from_utf8(counted.stdout)?, "3\n");
+
+    // Sorting collects first, counting streams: both must agree.
+    let sorted = rustfind(root, &["--ext", "txt", "--count", "--sort"])?;
+    assert_eq!(String::from_utf8(sorted.stdout)?, "3\n");
+
+    let none = rustfind(root, &["--name", "missing", "--count"])?;
+    assert!(none.status.success());
+    assert_eq!(String::from_utf8(none.stdout)?, "0\n");
+    Ok(())
+}
+
+#[test]
+fn count_rejects_the_path_output_flags() -> Result<(), Box<dyn Error>> {
+    let tree = tempfile::tempdir()?;
+    for flag in ["--json", "--null"] {
+        let output = rustfind(tree.path(), &["--count", flag])?;
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("cannot be used with"));
+    }
+    Ok(())
+}
+
+#[test]
+fn query_can_count_the_recorded_paths() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("data");
+    fs::create_dir_all(root.join("nested"))?;
+    for name in [
+        "report.PDF",
+        "nested/report.pdf",
+        "report.txt",
+        "invoice.pdf",
+    ] {
+        fs::write(root.join(name), "fixture")?;
+    }
+    let index = dir.path().join("snapshot.json");
+    let binary = env!("CARGO_BIN_EXE_rustfind");
+    assert!(
+        Command::new(binary)
+            .arg("index")
+            .arg(&root)
+            .arg("--index-file")
+            .arg(&index)
+            .output()?
+            .status
+            .success()
+    );
+
+    let output = Command::new(binary)
+        .args(["query", "report", "--count", "--index-file"])
+        .arg(&index)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout)?, "3\n");
+    Ok(())
+}
