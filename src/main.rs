@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -43,6 +43,9 @@ struct Args {
     /// Collect every match and sort by path before printing
     #[arg(long)]
     sort: bool,
+    /// Print how many files matched instead of their paths
+    #[arg(long, conflicts_with_all = ["json", "null"])]
+    count: bool,
 }
 
 #[derive(Subcommand)]
@@ -82,6 +85,9 @@ enum Command {
         json: bool,
         #[arg(long, conflicts_with = "json")]
         null: bool,
+        /// Print how many recorded paths matched instead of the paths
+        #[arg(long, conflicts_with_all = ["json", "null"])]
+        count: bool,
     },
 }
 
@@ -145,6 +151,7 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
         max_depth,
         json,
         null,
+        count,
     }) = args.command
     {
         let paths = query_index(
@@ -158,7 +165,11 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
         .map_err(|error| {
             io::Error::new(error.kind(), format!("{}: {error}", index_file.display()))
         })?;
-        print_paths(paths, json, null)?;
+        if count {
+            print_count(paths.len())?;
+        } else {
+            print_paths(paths, json, null)?;
+        }
         return Ok(true);
     }
     let filters = Filters {
@@ -178,10 +189,14 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
         for (path, error) in &result.errors {
             eprintln!("rustfind: {}: {error}", path.display());
         }
-        print_paths(result.paths, args.json, args.null)?;
+        if args.count {
+            print_count(result.paths.len())?;
+        } else {
+            print_paths(result.paths, args.json, args.null)?;
+        }
         return Ok(result.errors.is_empty());
     }
-    let printer = Printer::new(args.json, args.null);
+    let printer = Printer::new(args.json, args.null, args.count);
     let errors =
         visit(&args.root, &filters, &options, &|paths| printer.emit(paths)).map_err(|error| {
             io::Error::new(error.kind(), format!("{}: {error}", args.root.display()))
@@ -199,19 +214,28 @@ struct Printer {
     written: AtomicBool,
     json: bool,
     null: bool,
+    count: bool,
+    matches: AtomicUsize,
 }
 
 impl Printer {
-    fn new(json: bool, null: bool) -> Self {
+    fn new(json: bool, null: bool, count: bool) -> Self {
         Self {
             out: Mutex::new(io::BufWriter::new(io::stdout())),
             written: AtomicBool::new(false),
             json,
             null,
+            count,
+            matches: AtomicUsize::new(0),
         }
     }
 
     fn emit(&self, paths: &[PathBuf]) -> io::Result<()> {
+        // Counting never needs the paths, so nothing is written until the walk ends.
+        if self.count {
+            self.matches.fetch_add(paths.len(), Ordering::Relaxed);
+            return Ok(());
+        }
         let mut out = self.out.lock().unwrap_or_else(|error| error.into_inner());
         for path in paths {
             if self.json {
@@ -241,7 +265,9 @@ impl Printer {
 
     fn finish(&self) -> io::Result<()> {
         let mut out = self.out.lock().unwrap_or_else(|error| error.into_inner());
-        if self.json {
+        if self.count {
+            writeln!(out, "{}", self.matches.load(Ordering::Relaxed))?;
+        } else if self.json {
             out.write_all(if self.written.swap(true, Ordering::Relaxed) {
                 b"]\n"
             } else {
@@ -250,6 +276,12 @@ impl Printer {
         }
         out.flush()
     }
+}
+
+fn print_count(count: usize) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    writeln!(out, "{count}")?;
+    out.flush()
 }
 
 fn print_paths(
@@ -293,4 +325,4 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
+    }
