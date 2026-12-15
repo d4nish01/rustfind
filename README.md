@@ -32,9 +32,17 @@ $ cargo run --quiet --locked -- ./src --ext rs --json
 | `--json` | Output a JSON array. |
 | `--null` | Output NUL-separated paths; cannot be combined with `--json`. |
 | `--sort` | Collect every match and sort by path before printing. |
+| `--count` | Print how many files matched instead of their paths; cannot be combined with `--json` or `--null`. |
 | `--help` / `--version` | Show usage or the version. |
 
 When both filename filters are set, a file must match both.
+
+```console
+$ cargo run --quiet --locked -- ./src --ext rs --count
+3
+```
+
+`--count` prints one number and nothing else, so a script can read it directly instead of piping paths through `wc -l`. It counts during the walk instead of collecting paths first, and `--sort --count` reports the same total. `query` accepts `--count` too, counting the recorded paths that match.
 
 ## Search defaults and controls
 
