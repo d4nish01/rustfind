@@ -269,3 +269,60 @@ impl Printer {
             writeln!(out, "{}", self.matches.load(Ordering::Relaxed))?;
         } else if self.json {
             out.write_all(if self.written.swap(true, Ordering::Relaxed) {
+                b"]\n"
+            } else {
+                b"[]\n"
+            })?;
+        }
+        out.flush()
+    }
+}
+
+fn print_count(count: usize) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    writeln!(out, "{count}")?;
+    out.flush()
+}
+
+fn print_paths(
+    paths: Vec<PathBuf>,
+    json: bool,
+    null: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    if json {
+        let matches: Vec<_> = paths
+            .iter()
+            .map(|path| Match {
+                path: path.to_string_lossy().into_owned(),
+            })
+            .collect();
+        serde_json::to_writer(&mut out, &matches)?;
+        writeln!(out)?;
+    } else {
+        for path in paths {
+            if null {
+                #[cfg(unix)]
+                out.write_all(path.as_os_str().as_encoded_bytes())?;
+                #[cfg(not(unix))]
+                write!(out, "{}", path.display())?;
+                out.write_all(b"\0")?;
+            } else {
+                writeln!(out, "{}", path.display())?;
+            }
+        }
+    }
+    out.flush()?;
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run(Args::parse()) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("rustfind: {error}");
+            ExitCode::FAILURE
+        }
+    }
+    }
