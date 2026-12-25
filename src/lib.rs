@@ -1,6 +1,7 @@
 pub mod index;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::overrides::{Override, OverrideBuilder};
 use rayon::prelude::*;
 use std::ffi::OsStr;
 use std::fs;
@@ -13,6 +14,10 @@ use std::sync::{Arc, Mutex};
 pub struct Filters {
     pub name: Option<String>,
     pub extension: Option<String>,
+    /// Smallest file size in bytes to report, inclusive.
+    pub min_size: Option<u64>,
+    /// Largest file size in bytes to report, inclusive.
+    pub max_size: Option<u64>,
 }
 
 impl Filters {
@@ -28,6 +33,18 @@ impl Filters {
                     .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
             })
     }
+
+    /// Whether the size filter is set at all, so the walk can skip the
+    /// metadata call it would otherwise need for every file.
+    pub(crate) fn filters_size(&self) -> bool {
+        self.min_size.is_some() || self.max_size.is_some()
+    }
+
+    /// Whether a file of `size` bytes passes the size bounds. Both bounds are
+    /// inclusive, and a missing bound does not restrict the size.
+    pub(crate) fn matches_size(&self, size: u64) -> bool {
+        self.min_size.is_none_or(|min| size >= min) && self.max_size.is_none_or(|max| size <= max)
+    }
 }
 
 /// Traversal options. Defaults skip dotfiles, common build directories, and .gitignore matches.
@@ -37,6 +54,8 @@ pub struct WalkOptions {
     pub include_build_dirs: bool,
     pub no_ignore: bool,
     pub max_depth: Option<usize>,
+    /// Glob patterns whose matches are skipped, for both files and directories.
+    pub exclude: Vec<String>,
 }
 
 struct IgnoreRules {
@@ -61,6 +80,26 @@ impl IgnoreRules {
 struct Directory {
     path: PathBuf,
     rules: Option<Arc<IgnoreRules>>,
+    overrides: Option<Arc<Override>>,
+}
+
+/// Build the matcher for `--exclude`, if any patterns were given. Each pattern
+/// becomes an ignore rule, so a match is skipped and a directory match prunes
+/// everything below it.
+fn build_overrides(root: &Path, patterns: &[String]) -> io::Result<Option<Arc<Override>>> {
+    if patterns.is_empty() {
+        return Ok(None);
+    }
+    let mut builder = OverrideBuilder::new(root);
+    for pattern in patterns {
+        builder
+            .add(&format!("!{pattern}"))
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    }
+    let overrides = builder
+        .build()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    Ok(Some(Arc::new(overrides)))
 }
 
 #[derive(Debug, Default)]
@@ -102,6 +141,7 @@ fn scan_dir(dir: Directory, filters: &Filters, options: &WalkOptions) -> Batch {
     let Directory {
         path: directory,
         mut rules,
+        overrides,
     } = dir;
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
@@ -164,6 +204,9 @@ fn scan_dir(dir: Directory, filters: &Filters, options: &WalkOptions) -> Batch {
             || rules
                 .as_ref()
                 .is_some_and(|rule| rule.skips(&path, kind.is_dir()))
+            || overrides
+                .as_ref()
+                .is_some_and(|overrides| overrides.matched(&path, kind.is_dir()).is_ignore())
         {
             continue;
         }
@@ -171,8 +214,19 @@ fn scan_dir(dir: Directory, filters: &Filters, options: &WalkOptions) -> Batch {
             batch.directories.push(Directory {
                 path,
                 rules: rules.clone(),
+                overrides: overrides.clone(),
             });
         } else if kind.is_file() && filters.matches(&file_name) {
+            if filters.filters_size() {
+                match entry.metadata() {
+                    Ok(metadata) if filters.matches_size(metadata.len()) => {}
+                    Ok(_) => continue,
+                    Err(error) => {
+                        batch.result.errors.push((path, error));
+                        continue;
+                    }
+                }
+            }
             batch.result.paths.push(path);
         }
     }
@@ -190,9 +244,11 @@ pub fn search(root: &Path, filters: &Filters, options: &WalkOptions) -> io::Resu
     }
 
     let mut result = SearchResult::default();
+    let overrides = build_overrides(root, &options.exclude)?;
     let mut frontier = vec![Directory {
         path: root.to_owned(),
         rules: None,
+        overrides,
     }];
     let mut depth = 0;
     // Scan directories at the same depth concurrently, without growing the call stack.
@@ -229,9 +285,11 @@ where
             "search root must be a directory, not a file or a symbolic link",
         ));
     }
+    let overrides = build_overrides(root, &options.exclude)?;
     let frontier = Mutex::new(vec![Directory {
         path: root.to_owned(),
         rules: None,
+        overrides,
     }]);
     let errors = Mutex::new(Vec::new());
     let failure = Mutex::new(None);
@@ -301,11 +359,39 @@ mod tests {
         let filters = Filters {
             name: Some("report".into()),
             extension: Some(".PDF".into()),
+            ..Filters::default()
         };
         assert!(filters.matches(OsStr::new("report.final.pdf")));
         assert!(!filters.matches(OsStr::new("report.pdf.txt")));
         assert!(!filters.matches(OsStr::new("invoice.PDF")));
         assert!(!filters.matches(OsStr::new("report")));
+    }
+
+    #[test]
+    fn size_bounds_are_inclusive_and_independently_optional() {
+        let bounded = Filters {
+            min_size: Some(10),
+            max_size: Some(20),
+            ..Filters::default()
+        };
+        assert!(bounded.filters_size());
+        assert!(!bounded.matches_size(9));
+        assert!(bounded.matches_size(10));
+        assert!(bounded.matches_size(20));
+        assert!(!bounded.matches_size(21));
+
+        let unbounded = Filters::default();
+        assert!(!unbounded.filters_size());
+        assert!(unbounded.matches_size(0));
+
+        let at_least = Filters {
+            min_size: Some(5),
+            ..Filters::default()
+        };
+        assert!(at_least.filters_size());
+        assert!(!at_least.matches_size(4));
+        assert!(at_least.matches_size(5));
+        assert!(at_least.matches_size(u64::MAX));
     }
 
     #[test]

@@ -33,9 +33,12 @@ $ cargo run --quiet --locked -- ./src --ext rs --json
 | `--null` | Output NUL-separated paths; cannot be combined with `--json`. |
 | `--sort` | Collect every match and sort by path before printing. |
 | `--count` | Print how many files matched instead of their paths; cannot be combined with `--json` or `--null`. |
+| `--min-size <BYTES>` | Only report files of at least this many bytes; the bound is inclusive. |
+| `--max-size <BYTES>` | Only report files of at most this many bytes; the bound is inclusive. |
+| `--exclude <GLOB>` | Skip paths matching a glob; repeat the flag for more than one pattern. A directory match prunes everything below it. |
 | `--help` / `--version` | Show usage or the version. |
 
-When both filename filters are set, a file must match both.
+When both filename filters are set, a file must match both. `--min-size` and `--max-size` take plain byte counts, apply to regular files only, and can be used together to select a size window; a file of exactly the bound is included on either side. `--exclude` uses the same glob syntax as `.gitignore`, so `*.tmp` matches at any depth and naming a directory such as `logs` removes the whole subtree; an invalid pattern is a usage error rather than a silent no-op.
 
 ```console
 $ cargo run --quiet --locked -- ./src --ext rs --count

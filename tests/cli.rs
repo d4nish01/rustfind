@@ -545,3 +545,80 @@ fn query_can_count_the_recorded_paths() -> Result<(), Box<dyn Error>> {
     assert_eq!(String::from_utf8(output.stdout)?, "3\n");
     Ok(())
 }
+
+#[test]
+fn size_bounds_are_inclusive_and_compose_with_the_name_filter() -> Result<(), Box<dyn Error>> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::write(root.join("tiny.txt"), "ab")?;
+    fs::write(root.join("exact.txt"), "0123456789")?;
+    fs::write(root.join("big.txt"), "x".repeat(100))?;
+
+    // Both bounds are inclusive, so the 10-byte file is inside a 10..=10 window.
+    let exact = rustfind(root, &["--min-size", "10", "--max-size", "10", "--count"])?;
+    assert!(
+        exact.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exact.stderr)
+    );
+    assert_eq!(String::from_utf8(exact.stdout)?, "1\n");
+
+    // Each bound works on its own.
+    let at_least = rustfind(root, &["--min-size", "10", "--count"])?;
+    assert_eq!(String::from_utf8(at_least.stdout)?, "2\n");
+    let at_most = rustfind(root, &["--max-size", "10", "--count"])?;
+    assert_eq!(String::from_utf8(at_most.stdout)?, "2\n");
+
+    // A window that excludes the smallest and the largest file leaves one.
+    let window = rustfind(root, &["--min-size", "3", "--max-size", "99", "--count"])?;
+    assert_eq!(String::from_utf8(window.stdout)?, "1\n");
+
+    // Size and name filters apply together.
+    let named_in = rustfind(root, &["--name", "big", "--min-size", "50", "--count"])?;
+    assert_eq!(String::from_utf8(named_in.stdout)?, "1\n");
+    let named_out = rustfind(root, &["--name", "big", "--max-size", "50", "--count"])?;
+    assert_eq!(String::from_utf8(named_out.stdout)?, "0\n");
+    Ok(())
+}
+
+#[test]
+fn exclude_skips_matching_files_and_prunes_matching_directories() -> Result<(), Box<dyn Error>> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    for name in [
+        "keep.txt",
+        "skip.tmp",
+        "logs/app.log",
+        "logs/deep/error.log",
+        "src/main.rs",
+    ] {
+        if let Some(parent) = Path::new(name).parent() {
+            fs::create_dir_all(root.join(parent))?;
+        }
+        fs::write(root.join(name), "fixture")?;
+    }
+
+    let all = rustfind(root, &["--count"])?;
+    assert_eq!(String::from_utf8(all.stdout)?, "5\n");
+
+    // A file glob drops only the files it matches.
+    let no_tmp = rustfind(root, &["--exclude", "*.tmp", "--count"])?;
+    assert_eq!(String::from_utf8(no_tmp.stdout)?, "4\n");
+
+    // Naming a directory prunes everything below it, not just the directory.
+    let no_logs = rustfind(root, &["--exclude", "logs", "--count"])?;
+    assert_eq!(String::from_utf8(no_logs.stdout)?, "3\n");
+
+    // The flag is repeatable and the patterns combine.
+    let both = rustfind(
+        root,
+        &["--exclude", "*.tmp", "--exclude", "logs", "--count"],
+    )?;
+    assert_eq!(String::from_utf8(both.stdout)?, "2\n");
+
+    // An invalid glob is reported as a usage error rather than ignored.
+    let invalid = rustfind(root, &["--exclude", "a[b", "--count"])?;
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("glob"));
+    Ok(())
+}
