@@ -46,6 +46,15 @@ struct Args {
     /// Print how many files matched instead of their paths
     #[arg(long, conflicts_with_all = ["json", "null"])]
     count: bool,
+    /// Only report files at least this many bytes
+    #[arg(long, value_name = "BYTES")]
+    min_size: Option<u64>,
+    /// Only report files at most this many bytes
+    #[arg(long, value_name = "BYTES")]
+    max_size: Option<u64>,
+    /// Skip paths matching this glob; repeat the flag to exclude more than one
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -159,6 +168,7 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
             &Filters {
                 name: Some(pattern),
                 extension,
+                ..Filters::default()
             },
             max_depth,
         )
@@ -175,12 +185,15 @@ fn run(args: Args) -> Result<bool, Box<dyn std::error::Error>> {
     let filters = Filters {
         name: args.name,
         extension: args.extension,
+        min_size: args.min_size,
+        max_size: args.max_size,
     };
     let options = WalkOptions {
         hidden: args.hidden,
         include_build_dirs: args.include_build_dirs,
         no_ignore: args.no_ignore,
         max_depth: args.max_depth,
+        exclude: args.exclude,
     };
     if args.sort {
         let result = search(&args.root, &filters, &options).map_err(|error| {
